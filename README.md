@@ -11,7 +11,7 @@ This plugin displays observations from player clients to track Revenant maledict
 2. Go to the plugin settings to configure overlay and panel settings.
 
 ## Support
-If you notice any bugs or have feature requests, please submit an issue on the [GitHub Issues](https://github.com/YOUR_USERNAME/Maledictus-Tracker/issues) page.
+If you notice any bugs or have feature requests, please submit an issue on the [GitHub Issues](https://github.com/OSRSPluginz/maledictus-timer/issues) page.
 
 ## License
 This project is licensed under the BSD 2-Clause License.
