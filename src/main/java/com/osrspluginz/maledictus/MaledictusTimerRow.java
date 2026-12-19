@@ -13,7 +13,7 @@ import java.awt.image.BufferedImage;
 public class MaledictusTimerRow extends JPanel
 {
     private final com.osrspluginz.maledictus.MaledictusPlugin plugin;
-    private final com.osrspluginz.maledictus.MaledictusPlugin.WorldTimer timer;
+    private com.osrspluginz.maledictus.MaledictusPlugin.WorldTimer timer;
 
     // Changed names to match your current code (`skullIconLabel` was used in your current version)
     private final JLabel worldLabel = new JLabel();
@@ -61,9 +61,13 @@ public class MaledictusTimerRow extends JPanel
         addMouseListener(new MouseAdapter()
         {
             @Override
-            public void mouseReleased(MouseEvent e)
+            public void mouseClicked(MouseEvent e)
             {
-                plugin.hopTo(timer.getWorld());
+                // Matches the "Double click to Hop" config option
+                if (SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 2)
+                {
+                    plugin.hopTo(timer.getWorld());
+                }
             }
 
             @Override
@@ -108,8 +112,11 @@ public class MaledictusTimerRow extends JPanel
     }
 
     // --- CRITICAL: Color & Skull Display Logic ---
-    public void updateRow()
+    public void updateRow(com.osrspluginz.maledictus.MaledictusPlugin.WorldTimer timer)
     {
+        // Timers are immutable and replaced when a spawn is recorded, so the row is given the latest one
+        this.timer = timer;
+
         // 1. Set the Skull Icon (Image is selected based on logic in plugin file)
         BufferedImage skullImage = timer.getSkullIcon(plugin);
         skullIconLabel.setIcon(new ImageIcon(skullImage));
@@ -125,7 +132,6 @@ public class MaledictusTimerRow extends JPanel
         timeLabel.setForeground(rowColor);
         worldLabel.setForeground(rowColor);
 
-        revalidate();
         repaint();
     }
 }

@@ -10,7 +10,7 @@ import net.runelite.api.WorldType;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
-import net.runelite.api.widgets.ComponentID;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatColorType;
 import net.runelite.client.chat.ChatMessageBuilder;
@@ -19,6 +19,7 @@ import net.runelite.client.chat.QueuedMessage;
 import net.runelite.client.config.ConfigGroup;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.WorldsFetch;
 import net.runelite.client.game.WorldService;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
@@ -30,8 +31,6 @@ import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.WorldUtil;
 import net.runelite.http.api.worlds.World;
 import net.runelite.http.api.worlds.WorldResult;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import javax.inject.Inject;
 import javax.swing.SwingUtilities; // Added for manual timer update
@@ -41,23 +40,20 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @PluginDescriptor(
-        name = "maledictus-timer",
+        name = "Maledictus Timer",
         description = "Tracks Maledictus spawns, predicts next spawn, and shows world list readiness. Provides overlay and panel features.",
         tags = {"pvp", "pk", "pvm", "revenants", "maledictus", "wildy", "wilderness", "rev caves"}
 )
 public class MaledictusPlugin extends Plugin
 {
-    private static final Logger log = LoggerFactory.getLogger(MaledictusPlugin.class);
-
     // --- CONSTANTS ---
     public static final Duration RESET_TIMER = Duration.ofMinutes(45);
-    public static final int MALEDICTUS_ID = 11246;
     private static final int DISPLAY_SWITCHER_MAX_ATTEMPTS = 10;
 
     // Time threshold for skull colors (in seconds)
@@ -79,7 +75,8 @@ public class MaledictusPlugin extends Plugin
     @Inject private ChatMessageManager chatMessageManager;
 
     private NavigationButton navButton;
-    private final Map<Integer, WorldTimer> worldTimers = new HashMap<>();
+    // Accessed from the client thread, the Swing thread and the scheduler thread
+    private final Map<Integer, WorldTimer> worldTimers = new ConcurrentHashMap<>();
 
     // Cached skull icons
     private BufferedImage skullWhite;
@@ -125,6 +122,7 @@ public class MaledictusPlugin extends Plugin
             clientToolbar.removeNavigation(navButton);
 
         worldTimers.clear();
+        resetQuickHopper();
         skullWhite = null;
         skullRed = null;
         skullPanel = null;
@@ -148,27 +146,59 @@ public class MaledictusPlugin extends Plugin
         int count = 0;
         for (net.runelite.api.World world : worlds)
         {
-            EnumSet<WorldType> types = world.getTypes();
-
-            // Filter: Must be Members, and NOT a temporary game mode (PVP Arena, Quest Speedrun, Beta, etc)
-            if (types.contains(WorldType.MEMBERS)
-                    && !types.contains(WorldType.QUEST_SPEEDRUNNING)
-                    && !types.contains(WorldType.PVP_ARENA)
-                    && !types.contains(WorldType.NOSAVE_MODE)
-                    && !types.contains(WorldType.TOURNAMENT_WORLD)
-                    && !types.contains(WorldType.FRESH_START_WORLD)) // Optional: exclude Fresh Start if desired
+            if (addWorldIfEligible(world.getId(), world.getTypes()))
             {
-                // Verify the world is not null/offline and add if missing
-                if (worldTimers.putIfAbsent(world.getId(), new WorldTimer(world.getId(), Instant.MIN)) == null)
-                {
-                    count++;
-                }
+                count++;
             }
         }
 
         if (count > 0)
         {
             log.debug("Loaded {} new member worlds.", count);
+        }
+    }
+
+    /**
+     * Adds a world with a 'No Data' timer if it is a regular members world. Existing timers are kept.
+     * @return true if the world was newly added.
+     */
+    private boolean addWorldIfEligible(int worldId, EnumSet<WorldType> types)
+    {
+        // Filter: Must be Members, and NOT a temporary game mode (PVP Arena, Quest Speedrun, Beta, etc)
+        if (!types.contains(WorldType.MEMBERS)
+                || types.contains(WorldType.QUEST_SPEEDRUNNING)
+                || types.contains(WorldType.PVP_ARENA)
+                || types.contains(WorldType.NOSAVE_MODE)
+                || types.contains(WorldType.TOURNAMENT_WORLD)
+                || types.contains(WorldType.FRESH_START_WORLD)
+                || types.contains(WorldType.BETA_WORLD)
+                || types.contains(WorldType.LAST_MAN_STANDING))
+        {
+            return false;
+        }
+
+        return worldTimers.putIfAbsent(worldId, new WorldTimer(worldId, Instant.MIN)) == null;
+    }
+
+    /**
+     * RuneLite periodically refreshes the world list. Use it to pick up worlds even if the
+     * client's own world list was not loaded yet when the plugin started.
+     */
+    @Subscribe
+    public void onWorldsFetch(WorldsFetch event)
+    {
+        int count = 0;
+        for (World world : event.getWorldResult().getWorlds())
+        {
+            if (addWorldIfEligible(world.getId(), WorldUtil.toWorldTypes(world.getTypes())))
+            {
+                count++;
+            }
+        }
+
+        if (count > 0)
+        {
+            log.debug("Loaded {} new member worlds from world fetch.", count);
         }
     }
 
@@ -227,10 +257,14 @@ public class MaledictusPlugin extends Plugin
     )
     public void updateTimers()
     {
-        if (panel.isVisible())
+        // This runs on a scheduler thread; Swing components must only be touched on the Swing thread
+        SwingUtilities.invokeLater(() ->
         {
-            panel.updatePanel();
-        }
+            if (panel.isVisible())
+            {
+                panel.updatePanel();
+            }
+        });
     }
 
     // --- TRACKING MALEDICTUS SPAWN (Timer Reset) ---
@@ -473,7 +507,7 @@ public class MaledictusPlugin extends Plugin
             rsWorld.setAddress(world.getAddress());
             rsWorld.setId(world.getId());
             rsWorld.setPlayerCount(world.getPlayers());
-            rsWorld.setLocation(world.getLocation());
+            rsWorld.setLocation(world.getRegion().getId());
             rsWorld.setTypes(WorldUtil.toWorldTypes(world.getTypes()));
 
             sendConsoleMessage("Quick-hopping to World " + world.getId() + "...");
@@ -497,7 +531,7 @@ public class MaledictusPlugin extends Plugin
             return;
         }
 
-        if (client.getWidget(ComponentID.WORLD_SWITCHER_WORLD_LIST) == null)
+        if (client.getWidget(InterfaceID.Worldswitcher.BUTTONS) == null)
         {
             client.openWorldHopper();
 

@@ -9,7 +9,9 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MaledictusPanel extends PluginPanel
 {
@@ -17,6 +19,10 @@ public class MaledictusPanel extends PluginPanel
 
     private final com.osrspluginz.maledictus.FixedWidthPanel listContainer = new com.osrspluginz.maledictus.FixedWidthPanel();
     private final GridBagConstraints constraints = new GridBagConstraints();
+
+    // Rows are reused between updates and only rebuilt when the world order changes
+    private final Map<Integer, MaledictusTimerRow> rows = new HashMap<>();
+    private List<Integer> currentOrder = new ArrayList<>();
 
     private final JCheckBox showClosestCheck;
     private final JCheckBox showOverlayCheck;
@@ -63,6 +69,7 @@ public class MaledictusPanel extends PluginPanel
         showClosestCheck.setForeground(Color.WHITE);
         showClosestCheck.setBackground(ColorScheme.DARK_GRAY_COLOR);
         showClosestCheck.setOpaque(false);
+        showClosestCheck.addActionListener(e -> updatePanel());
         headerPanel.add(showClosestCheck, hConstraints);
 
         headerPanel.setBorder(new EmptyBorder(0, 0, 5, 0));
@@ -141,6 +148,11 @@ public class MaledictusPanel extends PluginPanel
             int world = Integer.parseInt(wText);
             int mins = Integer.parseInt(tText);
 
+            if (world <= 0 || mins < 0)
+            {
+                return;
+            }
+
             // Call plugin method
             plugin.setManualTimer(world, mins);
 
@@ -156,29 +168,51 @@ public class MaledictusPanel extends PluginPanel
 
     public void updatePanel()
     {
-        listContainer.removeAll();
-
-        List<MaledictusPlugin.WorldTimer> timers = plugin.getAllWorldTimers();
-
-        // OPTIMIZED: Replaced stream() with ArrayList constructor
-        List<MaledictusPlugin.WorldTimer> sortedTimers = new ArrayList<>(timers);
+        List<MaledictusPlugin.WorldTimer> sortedTimers = plugin.getAllWorldTimers();
 
         if (showClosestCheck.isSelected())
         {
-            sortedTimers.sort(Comparator.comparingLong(MaledictusPlugin.WorldTimer::secondsLeft));
+            sortedTimers.sort(Comparator.comparingLong(MaledictusPlugin.WorldTimer::secondsLeft)
+                    .thenComparingInt(MaledictusPlugin.WorldTimer::getWorld));
         }
         else
         {
             sortedTimers.sort(Comparator.comparingInt(MaledictusPlugin.WorldTimer::getWorld));
         }
 
+        List<Integer> order = new ArrayList<>(sortedTimers.size());
+        for (MaledictusPlugin.WorldTimer timer : sortedTimers)
+        {
+            order.add(timer.getWorld());
+        }
+
+        if (!order.equals(currentOrder) || sortedTimers.isEmpty())
+        {
+            rebuildList(sortedTimers);
+            currentOrder = order;
+        }
+        else
+        {
+            for (MaledictusPlugin.WorldTimer timer : sortedTimers)
+            {
+                rows.get(timer.getWorld()).updateRow(timer);
+            }
+        }
+
+        showOverlayCheck.setSelected(plugin.getConfig().showOverlay());
+    }
+
+    private void rebuildList(List<MaledictusPlugin.WorldTimer> sortedTimers)
+    {
+        listContainer.removeAll();
+
         constraints.gridy = 0;
         MaledictusTimerRow lastRow = null;
 
         for (MaledictusPlugin.WorldTimer timer : sortedTimers)
         {
-            MaledictusTimerRow row = new MaledictusTimerRow(plugin, timer);
-            row.updateRow();
+            MaledictusTimerRow row = rows.computeIfAbsent(timer.getWorld(), w -> new MaledictusTimerRow(plugin, timer));
+            row.updateRow(timer);
 
             if (lastRow != null)
             {
@@ -197,14 +231,13 @@ public class MaledictusPanel extends PluginPanel
         }
         else
         {
+            rows.clear();
             JLabel filler = new JLabel("No Maledictus worlds initialized.");
             filler.setForeground(ColorScheme.LIGHT_GRAY_COLOR);
             constraints.gridy = 0;
             constraints.weighty = 1;
             listContainer.add(filler, constraints);
         }
-
-        showOverlayCheck.setSelected(plugin.getConfig().showOverlay());
 
         listContainer.revalidate();
         listContainer.repaint();
